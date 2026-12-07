@@ -1,7 +1,5 @@
 app:
   cycle_freq: !timedelta 6
-  first_cycle: !datetime '{{ "CYCLE" | env }}'
-  last_cycle: !datetime '{{ "CYCLE" | env }}'
   modeldir: '{{ "MODELDIR" | env }}'
   platform:
     scheduler:
@@ -10,10 +8,6 @@ app:
 forecast:
   aigfs_inference:
     forecast_length: 120
-    rundir: '{{ app.rundir }}/forecast'
-post:
-  aigfs_post:
-    rundir: '{{ app.rundir }}/post_{{ app.time.fff }}'
 prep:
   aigfs_ics:
     files_to_copy:
@@ -21,32 +15,11 @@ prep:
       data/{{ app.time.m1_yyyymmdd }}-gfs.t{{ app.time.m1_hh }}z.pgrb2.0p25.f006: '{{ user.gfs_data }}/{{ user.m1_yyjjjhh }}000006'
       data/{{ app.time.m2_yyyymmdd }}-gfs.t{{ app.time.m2_hh }}z.pgrb2.0p25.f006: '{{ user.gfs_data }}/{{ user.m2_yyjjjhh }}000006'
       data/{{ app.time.yyyymmdd }}-gfs.t{{ app.time.hh }}z.pgrb2.0p25.f000: '{{ user.gfs_data }}/{{ user.yyjjjhh }}000000'
-    rundir: '{{ app.rundir }}/prep'
+rocoto: !remove
 user:
+  active_cycles: 4
+  window_cycles: 12
+  gfs_data: /public/data/grids/gfs/0p25deg/grib2
   m1_yyjjjhh: '{{ (cycle - app.time.m6h).strftime("%y%j%H") }}'
   m2_yyjjjhh: '{{ (cycle - 2 * app.time.m6h).strftime("%y%j%H") }}'
   yyjjjhh: '{{ cycle.strftime("%y%j%H") }}'
-  gfs_data: /public/data/grids/gfs/0p25deg/grib2
-workflow:
-  attrs:
-    realtime: true
-  tasks:
-    task_prep:
-      dependency:
-        timedep:
-          cyclestr:
-            attrs:
-              offset: "03:45:00" # Current 0h forecasts hit /public at 3:42.
-            value: "@Y@m@d@H@M@S"
-    metatask_post:
-      task_post_#fhr#:
-        dependency:
-          and:
-            datadep_pres:
-              value:
-                cyclestr:
-                  value: '{{ app.rundir }}/forecast/aigfs.t@Hz.pres.f#fhr#.grib2'
-            datadep_sfc:
-              value:
-                cyclestr:
-                  value: '{{ app.rundir }}/forecast/aigfs.t@Hz.sfc.f#fhr#.grib2'

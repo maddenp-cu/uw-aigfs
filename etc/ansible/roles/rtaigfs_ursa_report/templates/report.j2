@@ -1,9 +1,28 @@
-#!/usr/bin/env bb
-
 ;; -*- clj -*-
 
-(def RECIPIENTS "anna.smoot@noaa.gov christina.holt@noaa.gov emily.l.carpenter@noaa.gov paul.madden@noaa.gov")
-(def CYCLESDIR (format "%s/cycles" (.getParentFile (.getParentFile (io/file (.getCanonicalPath (io/file *file*)))))))
+;; AIGFS production report: one HTML email with a column per deployed stream (ecFlow,
+;; Rocoto), counting the forecast .idx files in each stream's <root>/YYYYMMDDHH/forecast/.
+
+(def RECIPIENTS {{ (
+  'anna.smoot@noaa.gov christina.holt@noaa.gov emily.l.carpenter@noaa.gov paul.madden@noaa.gov'
+  if ansible_facts['user_id'] == rtaigfs_user
+  else ansible_facts['user_id']
+) | to_json }})
+
+;; Base installation directory.
+
+(def BASE
+  (-> (io/file *file*) .getCanonicalPath io/file .getParentFile .getParentFile))
+
+;; Per-stream descriptor: Display name plus the cycles root (relative to BASE).
+;; A stream is included only if its app directory exists, so a single-stream
+;; deployment still produces a valid one-column report.
+
+(def STREAMS
+  (->> [{:name "ecFlow" :app "app-ecflow" :cycles "run"}
+        {:name "Rocoto" :app "app-rocoto" :cycles "cycles"}]
+       (filter (fn [s] (fs/exists? (fs/path BASE (:app s)))))
+       (map (fn [s] (assoc s :root (str (fs/path BASE (:app s) (:cycles s))))))))
 
 (require '[babashka.process :refer [process]] '[hiccup2.core :as h])
 
@@ -38,14 +57,9 @@
   [cycle]
   (format "%02d" (.getHour cycle)))
 
-(defn idxfiles
-  [cycle]
-  (fs/glob
-    (fs/path CYCLESDIR
-             (yyyymmdd cycle)
-             (hh cycle)
-             "forecast")
-    "*.idx"))
+(defn idxcount
+  [root cycle]
+  (count (fs/glob (fs/path root (str (yyyymmdd cycle) (hh cycle)) "forecast") "*.idx")))
 
 (defn bgcolor
   [cycle n]
@@ -57,9 +71,10 @@
 
 (def rows
   (for [cycle cycles]
-    (let [cstr (format "%s %sZ" (yyyymmdd cycle) (hh cycle))
-          n (count (idxfiles cycle))]
-      [:tr [:td cstr] [:td {:style (format "background-color: %s;" (bgcolor cycle n))} n]])))
+    (into [:tr [:td (format "%s %sZ" (yyyymmdd cycle) (hh cycle))]]
+          (for [s STREAMS]
+            (let [n (idxcount (:root s) cycle)]
+              [:td {:style (format "background-color: %s;" (bgcolor cycle n))} n])))))
 
 (def report
   (let [block (str/join (repeat 4 "\u00A0"))
@@ -69,10 +84,9 @@
       [:head [:style style]]
       [:p [:b (format "AIGFS Production Report: Latest %s Cycles" CYCLES)]]
       [:table {:border 1 :style "text-align: center;"}
-       [:thead (into [] [:tr [:th "Cycle"] [:th ".idx files"]])]
+       [:thead (into [:tr [:th "Cycle"]] (for [s STREAMS] [:th (:name s)]))]
        [:tbody rows]]
       [:p (format "Cells show .idx files available per cycle (of %s expected)" EXPECTED)]
-      [:p (format "Run root directory: %s" CYCLESDIR)]
       [:p
        [:span {:style (format fmt READY)} block] " => Complete" [:br]
        [:span {:style (format fmt PARTIAL)} block] " => Partial" [:br]

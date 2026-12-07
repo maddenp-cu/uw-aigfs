@@ -21,6 +21,7 @@ Welcome to the `uw-aigfs` Contributor Guide. Please familiarize yourself with an
 - [Deploying Realtime AIGFS on Ursa](#deploying-realtime-aigfs-on-ursa)
   - [Production User Deploy Procedure](#production-user-deploy-procedure)
   - [Developer Testing Procedure](#developer-testing-procedure)
+  - [The ecFlow Stream](#the-ecflow-stream)
   - [Application Directory Layout](#application-directory-layout)
 - [Containerized AIGFS](#containerized-aigfs)
 
@@ -179,22 +180,24 @@ Additionally, each Python `.py` module is accompanied by a `_test.py` unit-test 
 
 ### Key Concepts
 
-**Drivers** (`drivers/`) implement [uwtools](https://uwtools.readthedocs.io/en/2.21.0/) driver classes using the [iotaa](https://github.com/maddenp/iotaa) task framework. Each driver exposes tasks (Python methods decorated with `@task`, `@collection`, or `@external`) that declare their inputs and outputs as `Asset` objects. The `uw execute` command (called from Rocoto job scripts) resolves and runs these tasks.
+**Drivers** (`drivers/`) implement [uwtools](https://uwtools.readthedocs.io/en/2.22.0/) driver classes using the [iotaa](https://github.com/maddenp/iotaa) task framework. Each driver exposes tasks (Python methods decorated with `@task`, `@collection`, or `@external`) that declare their inputs and outputs as `Asset` objects. The `uw execute` command (called from Rocoto job scripts) resolves and runs these tasks.
 
 **Configuration** follows the `uwtools` YAML model. `etc/base.yaml` is the baseline; it is merged with workflow and platform configs, then with any user-provided YAML configs by `bin/setup` using `uwtools.api.config.compose`. The resulting `aigfs.yaml` is the single source of truth at runtime.
 
-**Workflow** is managed by [Rocoto](https://github.com/NOAA-GSL/rocoto). The `etc/workflow/rocoto.yaml` template is realized by `uwtools` to produce `rocoto.xml`. Task dependencies (prep → forecast → post) are expressed in that template.
+**Workflow** support is provided for both [Rocoto](https://github.com/NOAA-GSL/rocoto) and [ecFlow](https://ecflow.readthedocs.io/en/latest/). The `etc/workflow/<engine>.yaml` configs are realized by `uwtools` to produce the appropriate workflow runtime artifacts. Task dependencies (prep → forecast → post) are expressed in those configs.
 
 When adding a new workflow stage, you will typically need to:
 
 1. Add a new driver module in `lib/aigfs/drivers/`.
 1. Add a unit-test module alongside the driver module.
-1. Add a `.jsonschema` file for validation of the driver's config alongside the driver module.
+1. Add a `<driver-name>.jsonschema` file for validation of the driver's config alongside the driver module. The value of `<driver-name>` should be taken from the driver's `driver_name()` method.
 1. Add corresponding configuration block(s) in `etc/base.yaml` and potentially in the `etc/platform/<system>.yaml` configs.
 1. Add new workflow configuration in `etc/workflow/<engine>.yaml`.
 1. Update this documentation.
 
 ## Deploying Realtime AIGFS on Ursa
+
+Realtime AIGFS on Ursa runs two workflow streams side by side under the `role.rtaigfs` account, one driven by ecFlow and one by Rocoto, so that the two workflow engines can be compared. The `rtaigfs-ursa-all` Ansible playbook deploys both, along with a shared daily report and a `crontab` that schedules both streams and the report.
 
 ### Production User Deploy Procedure
 
@@ -204,40 +207,110 @@ As user `role.rtaigfs`, `cd` to the appropriate scratch workspace, then:
 git clone https://github.com/NOAA-GSL/uw-aigfs.git rtaigfs
 cd rtaigfs/
 make env
-make deploy playbook=rtaigfs-ursa
+make deploy playbook=rtaigfs-ursa-all
 ```
 
-### Developer Testing Procedure
+This creates the `app-ecflow`, `app-rocoto/`, and `report/` directories described in [Application Directory Layout](#application-directory-layout) and installs the `crontab`. `crontab -l` should show one entry that runs the ecFlow stream (`app-ecflow/bin/run`), one that runs the Rocoto stream (`app-rocoto/bin/run`), and one that emails the daily production report.
 
-The `rtaigfs` Ansible playbook is configured to install the crontab only for the production user, so developers can follow the procedure above to obtain an application directory, after which they can run `app/bin/run` iteratively to execute the workflow. Before iterating the workflow, they should verify that settings in `app/rtaigfs.yaml` are appropriate -- especially e.g. that the `app.platform.scheduler.account` value is correct -- and edit as needed.
-
-### Application Directory Layout
-
-If these commands complete successfully, an `app/` subdirectory should have been created and populated with assets necessary for execution of realtime AIGFS runs:
-
-```
-app/
-├── bin              # Executables
-├── cycles           # Root of yyyymmdd/hh cycle run directories
-├── model            # AIGFS model files
-├── rtaigfs.log      # Log file from latest run
-├── rtaigfs.log.last # Log file from previous run (created after first run)
-└── rtaigfs.yaml     # Parameterized configuration
-```
-
-Additionally, `crontab -l` should show entries for running AIGFS and for emailing a daily production report.
+The ecFlow driver starts the ecFlow server on `uecflow01` when needed, so no manual server setup is required. See [The ecFlow Stream](#the-ecflow-stream) for details.
 
 After deployment, *no manual changes* should be made to the contents of the git clone or any of its subdirectories or files. All updates should be performed via the following recipe:
 
 1. Update the `uw-aigfs` git repo via PR.
 1. Update the git clone on Ursa: `git pull`.
 1. If the conda installation must be updated: `rm -rf conda && make env`.
-1. Update the deployment: `make deploy playbook=rtaigfs-ursa`.
+1. [Stop the ecFlow server](#operate-and-monitor) so the deployment can replace `app-ecflow/` cleanly. The next `cron` run restarts it.
+1. Update the deployment: `make deploy playbook=rtaigfs-ursa-all`.
 
-The structure of a `yyyymmdd/hh` cycle run directory is as follows:
+### Developer Testing Procedure
+
+Both streams share configuration, library code, and the report, so a change to one can break the other. Test both before opening a PR or redeploying.
+
+The `crontab` is installed only for `role.rtaigfs`, so a developer can deploy under their own account and run each stream by hand:
+
+1. Deploy both streams: `make deploy playbook=rtaigfs-ursa-all`.
+1. Check each stream's configuration and edit as needed:
+   - `app-ecflow/rtaigfs.yaml`, especially `app.platform.scheduler.account`.
+   - `app-rocoto/rtaigfs.yaml`, especially `app.platform.scheduler.account`.
+1. Run each stream's main automation script repeatedly to execute its workflow:
+   - ecFlow: `app-ecflow/bin/run`
+   - Rocoto: `app-rocoto/bin/run`
+1. When finished, [stop your ecFlow server](#operate-and-monitor), which keeps running after `run` exits. It uses its own per-user port, so it does not affect the production server.
+
+#### Deploying a Single Stream
+
+The `rtaigfs-ursa-ecflow` and `rtaigfs-ursa-rocoto` playbooks each install only one stream's application directory, with no report and no `crontab`. They can speed up iteration on one stream, but test both streams before opening a PR.
+
+### The ecFlow Stream
+
+The ecFlow stream runs the `rtaigfs` suite from `etc/workflow/ecflow-realtime.yaml`, with one family per cycle, each running `prep -> forecast -> post`. Its configuration, `app-ecflow/rtaigfs.yaml`, sets `cycle_freq` but omits `first_cycle`/`last_cycle`; the driver, `app-ecflow/bin/run`, chooses the cycles instead.
+
+#### The Driver
+
+Each time it runs, the driver:
+
+1. Starts the ecFlow server on `uecflow01` if it is not already running.
+1. Adds the latest `active_cycles` cycles to the suite. Each cycle is added at least 4 hours after its cycle time, and only once all of its prep input files exist.
+1. Removes cycles that have left that window from the suite, and keeps run directories for only the latest `window_cycles` cycles.
+
+Only one copy of the driver runs at a time, so it is safe to run it by hand while it is also scheduled.
+
+#### The Server
+
+The driver runs `app-ecflow/bin/ensure-server` on `uecflow01` over `ssh`. It starts the server in the background, so the server keeps running after logout, on a per-user port so it does not collide with other users' servers. If the server stops, for example after a crash or a reboot, the next driver run restarts it from its last checkpoint. The driver checkpoints after every change to the suite; task state changes in between are saved by ecFlow's periodic checkpoint (see `ECF_CHECKINTERVAL`).
+
+#### Operate and Monitor
+
+`ecflow_client` and `ecflow_ui` connect to the server using the settings in `app-ecflow/run/server.json`. To export them:
 
 ```
-├── aigfs.yaml       # Fully realized AIGFS config 
+eval "$(jq -r 'to_entries | .[] | "export \(.key)=\(.value)"' app-ecflow/run/server.json)"
+```
+
+- **Status:** Connect `ecflow_ui` to the server, or run `ecflow_client --get_state=/rtaigfs`.
+- **Pause:** Run `ecflow_client --suspend=/rtaigfs`, and `ecflow_client --resume=/rtaigfs` to continue.
+- **Stop:** Run `ecflow_client --halt=yes` then `ecflow_client --terminate=yes`. The next scheduled driver run restarts the server, so remove the `cron` entries first to stop it for good.
+
+### Application Directory Layout
+
+A deployment creates the following directories in the git clone:
+
+```
+app-ecflow/ # ecFlow stream
+app-rocoto/ # Rocoto stream
+report/     # Shared daily production report
+```
+
+#### ecFlow
+
+```
+app-ecflow/
+├── bin              # Executables
+├── model            # AIGFS model files
+├── rtaigfs.log      # Log file from latest run
+├── rtaigfs.log.last # Log file from previous run (created after first run)
+├── rtaigfs.yaml     # Parameterized configuration (no first_cycle/last_cycle)
+└── run              # Root of yyyymmddhh cycle run directories and ecFlow server state
+```
+
+The `run/` directory holds one `yyyymmddhh/` run directory per cycle, the fully realized config (`aigfs.yaml`), the suite definition (`suite.def`), the server's connection settings (`server.json`) and startup log (`server.log`), and the ecFlow `ECF_HOME` (`ecf/`, with the generated ecf scripts, task output, and the server's checkpoint and log).
+
+#### Rocoto
+
+```
+app-rocoto/
+├── bin              # Executables
+├── cycles           # Root of yyyymmddhh cycle run directories
+├── model            # AIGFS model files
+├── rtaigfs.log      # Log file from latest run
+├── rtaigfs.log.last # Log file from previous run (created after first run)
+└── rtaigfs.yaml     # Parameterized configuration
+```
+
+The structure of a `yyyymmddhh` cycle run directory is as follows:
+
+```
+├── aigfs.yaml       # Fully realized AIGFS config
 ├── forecast         # Run directory for forecast task
 ├── logs             # Rocoto logs
 │   ├── <task>.log   # Task log (one per task execution)
@@ -249,7 +322,18 @@ The structure of a `yyyymmdd/hh` cycle run directory is as follows:
 └── rocoto.xml       # Rocoto workflow document
 ```
 
-Per-task run directories have structure and content specific to each task, but since each task is executed via a `uwtools` driver, several common files can be expected:
+#### Report
+
+```
+report/
+├── bin
+│   └── bb # Babashka interpreter
+└── report # Report script, run with bb (one column per deployed stream)
+```
+
+#### Task Run Directories
+
+In both streams, per-task run directories have structure and content specific to each task, but since each task is executed via a `uwtools` driver, several common files can be expected:
 
 ```
 ├── runscript.<driver>      # Executable driver runscript

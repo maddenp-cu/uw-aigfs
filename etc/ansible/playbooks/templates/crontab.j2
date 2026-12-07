@@ -1,0 +1,7 @@
+MAILTO=paul.madden@noaa.gov
+PATH={{ rtaigfs_all_crontab_path_env }}
+SHELL=/bin/bash
+
+  0 15 * * * {{ rtaigfs_report_bin_dir }}/bb {{ rtaigfs_report_install_dir | realpath }}/report
+*/5  * * * * ECFLOW_HOST={{ rtaigfs_ecflow_host }} {% if rtaigfs_ecflow_port %}ECFLOW_PORT={{ rtaigfs_ecflow_port }} {% endif %}PLATFORM={{ rtaigfs_ecflow_platform }} {{ rtaigfs_ecflow_bin_dir }}/run
+*/5  * * * * {{ rtaigfs_rocoto_bin_dir }}/run

@@ -1,0 +1,9 @@
+---
+rtaigfs_ecflow_bin_dir: "{{ rtaigfs_ecflow_install_dir | realpath }}/bin"
+rtaigfs_ecflow_host: uecflow01
+rtaigfs_ecflow_install_dir: "{{ playbook_dir }}/../../../app-ecflow"
+rtaigfs_ecflow_model_archive: aigfs-v1.1.tgz
+rtaigfs_ecflow_model_archive_path: "/home/{{ rtaigfs_ecflow_user }}/models/{{ rtaigfs_ecflow_model_archive }}"
+rtaigfs_ecflow_platform: ursa
+rtaigfs_ecflow_port: ""  # empty => per-user default port
+rtaigfs_ecflow_user: "{{ rtaigfs_user }}"
