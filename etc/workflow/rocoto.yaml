@@ -4,7 +4,7 @@ rocoto:
     scheduler: '{{ app.platform.scheduler.type }}'
   cycledef:
     - attrs:
-        group: forecast
+        group: aigfs
       spec: '{{ app.first_cycle.strftime("%Y%m%d%H%M") }} {{ app.last_cycle.strftime("%Y%m%d%H%M") }} {{ app.cycle_freq}}'
   log:
     value: '&LOGDIR;/workflow.log'

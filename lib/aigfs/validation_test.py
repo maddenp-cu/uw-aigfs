@@ -102,6 +102,15 @@ def test_validation_Scheduler__bad_type():
     assert msg in e.value.errors()[0]["msg"]
 
 
+def test_validation_Scheduler__dump_omits_none():
+    assert validation.Scheduler(type="pbs").model_dump() == {"type": "pbs"}
+    assert validation.Scheduler(account="me", type="pbs").model_dump() == {
+        "account": "me",
+        "type": "pbs",
+    }
+    assert validation.Partition(task="t").model_dump() == {"task": "t"}
+
+
 def test_validation_Platform(args_platform):
     assert validation.Platform(**args_platform)
 
@@ -235,20 +244,6 @@ def test_validation_Config__ecflow_realtime_without_bounds(args_config):
     args_config["app"]["first_cycle"] = None
     args_config["app"]["last_cycle"] = None
     assert validation.Config(**args_config)
-
-
-def test_validation_Config__rocoto_requires_bounds(args_config):
-    # Rocoto always requires an explicit cycle range, even for a real-time configuration, so
-    # omitting first_cycle/last_cycle is an error.
-    args_config["ecflow"] = None
-    args_config["rocoto"] = {}
-    args_config["app"]["first_cycle"] = None
-    args_config["app"]["last_cycle"] = None
-    with raises(
-        ValueError,
-        match=r"first_cycle and last_cycle must be defined when 'rocoto' is defined",
-    ):
-        validation.Config(**args_config)
 
 
 def test_validation_Config__optional_cycles_without_engine(args_config):

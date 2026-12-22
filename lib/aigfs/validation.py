@@ -7,14 +7,16 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 from pprint import pformat
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     PlainSerializer,
+    SerializerFunctionWrapHandler,
     ValidationError,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -28,7 +30,21 @@ StrPath = Annotated[Path, PlainSerializer(str, return_type=str)]
 # Validation classes
 
 
-class Partition(BaseModel):
+class _Model(BaseModel):
+    """
+    Base model that omits None-valued, None-defaulted fields from dumps.
+    """
+
+    @model_serializer(mode="wrap")
+    def _omit_none_defaults(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        for name, field in type(self).model_fields.items():
+            if field.default is None and getattr(self, name) is None:
+                data.pop(name, None)
+        return data
+
+
+class Partition(_Model):
     """
     Model for the `app.platform.partition:` block.
     """
@@ -41,14 +57,14 @@ class Partition(BaseModel):
 
     @model_validator(mode="after")
     def at_least_one(self) -> "Partition":
-        model = self.model_dump()
-        if not any(model.values()):
-            msg = "Specify at least one partition name (%s)" % ", ".join(model.keys())
+        names = type(self).model_fields
+        if not any(getattr(self, name) for name in names):
+            msg = "Specify at least one partition name (%s)" % ", ".join(names)
             raise ValueError(msg)
         return self
 
 
-class Scheduler(BaseModel):
+class Scheduler(_Model):
     """
     Model for the `app.platform.scheduler:` block.
     """
@@ -59,7 +75,7 @@ class Scheduler(BaseModel):
     type: Literal["pbs", "slurm"]
 
 
-class Platform(BaseModel):
+class Platform(_Model):
     """
     Model for the `app.platform:` block.
     """
@@ -79,7 +95,7 @@ class Platform(BaseModel):
         return val
 
 
-class Time(BaseModel):
+class Time(_Model):
     """
     Model for the `app.time:` block.
     """
@@ -96,7 +112,7 @@ class Time(BaseModel):
     yyyymmdd: str
 
 
-class App(BaseModel):
+class App(_Model):
     """
     Model for the `app:` block.
     """
@@ -139,7 +155,7 @@ class App(BaseModel):
         return self
 
 
-class Config(BaseModel):
+class Config(_Model):
     """
     Model for the overall AIGFS config.
     """
@@ -156,16 +172,9 @@ class Config(BaseModel):
 
     @model_validator(mode="after")
     def cycle_range(self) -> "Config":
-        # Both engines need cycle_freq. Rocoto also needs first_cycle and last_cycle, even in real
-        # time; ecFlow can choose its cycles from the current time.
         if (self.ecflow is not None or self.rocoto is not None) and self.app.cycle_freq is None:
             engine = "ecflow" if self.ecflow is not None else "rocoto"
             msg = f"cycle_freq must be defined when '{engine}' is defined"
-            raise ValueError(msg)
-        if self.rocoto is not None and (
-            self.app.first_cycle is None or self.app.last_cycle is None
-        ):
-            msg = "first_cycle and last_cycle must be defined when 'rocoto' is defined"
             raise ValueError(msg)
         return self
 

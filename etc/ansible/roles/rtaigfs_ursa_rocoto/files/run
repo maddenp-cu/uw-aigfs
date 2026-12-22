@@ -2,51 +2,44 @@
 
 set -aeuo pipefail
 
-active_cycles=4
-window_cycles=12
-
 go() {
 
   # Truncate log:
 
-  true >$log
+  true >log
 
   # Set up environment:
 
-  MODELDIR=$rtdir/model
   PS4="[$(date +%Y-%m-%dT%H:%M:%S)]          "
-  export MODELDIR PS4
-  source /etc/profile.d/profile-slurm.sh
-  source /etc/profile.d/modules.sh
+  . /etc/profile.d/modules.sh
+  . /etc/profile.d/profile-slurm.sh
+  . ../bin/activate-conda
   module load rocoto
-  source $(dirname $rtdir)/bin/activate-conda
-  cyclesdir=$rtdir/cycles
 
-  # Calculate timestamp for the most recent 6-hourly cycle:
+  # Iterate Rocoto:
+
+  (set -x && rocotorun -d rocoto.db -w rocoto.xml) || true
+
+  # Calculate timestamp for the most recent cycle:
 
   now=$(date -u +%s)
-  ts=$((now - (now % 21600)))
-
-  # Run all in-window cycles:
-
-  for n in $(seq 0 $((active_cycles - 1))); do
-    CYCLE=$(date -ud@$((ts - (21600 * n))) +%Y-%m-%dT%H:%M)
-    RUNDIR=$cyclesdir/$(date -ud $CYCLE +%Y%m%d%H)
-    export CYCLE RUNDIR
-    config_yaml=$RUNDIR/aigfs.yaml
-    rocoto_xml=$RUNDIR/rocoto.xml
-    test -f $config_yaml -a -f $rocoto_xml || (set -ex && setup --platform ursa --workflow rocoto $rtdir/rtaigfs.yaml)
-    test -f $config_yaml -a -f $rocoto_xml || exit 1
-    (set -ex && rocotorun -d $RUNDIR/rocoto.db -w $rocoto_xml)
-  done
+  cycle_freq=$(uw config realize --input-file aigfs.yaml --key-path user.time.cycle_freq)
+  if ((cycle_freq <= 0 || 24 % cycle_freq != 0)); then
+    echo "ERROR: user.time.cycle_freq must be a positive integer factor of 24" >&2
+    exit 1
+  fi
+  ts=$((now - (now % (3600 * cycle_freq))))
 
   # Prune window:
 
-  if [[ -d $cyclesdir ]]; then
-    find $cyclesdir -maxdepth 1 -mindepth 1 -type d -regextype egrep -regex "^.*/[0-9]{10}$" | sort | while read -r x; do
-      subdir=$(echo $x | sed "s@^$cyclesdir/@@")
-      for n in $(seq 0 $((window_cycles - 1))); do
-        ok=$(date -ud@$((ts - (21600 * n))) +%Y%m%d%H)
+  window_days=$(uw config realize --input-file aigfs.yaml --key-path user.time.window_days)
+  window_size=$(((24 / cycle_freq) * window_days))
+
+  if [[ -d cycles ]]; then
+    find cycles -maxdepth 1 -mindepth 1 -type d -regextype egrep -regex "^.*/[0-9]{10}$" | sort | while read -r x; do
+      subdir=$(echo $x | sed "s@^cycles/@@")
+      for n in $(seq 0 $((window_size - 1))); do
+        ok=$(date -ud@$((ts - (3600 * cycle_freq * n))) +%Y%m%d%H)
         test $subdir == $ok && break 2
       done
       (set -x && rm -rf $x)
@@ -55,12 +48,11 @@ go() {
 
   # Rotate log:
 
-  cp $log $log.last
+  mv -v log log.last
 }
 
-rtdir=$(readlink -f $(dirname $(dirname $0)))
-log=$rtdir/rtaigfs.log
+cd $(readlink -f $(dirname $(dirname $0)))
 
 # Only proceed if no other copy of this script is running:
 
-flock -n -o $(readlink -f $0) -c go >>$log 2>&1
+flock -n -o $(readlink -f $0) -c go >>log 2>&1

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
-# run: advance the ecFlow AIGFS real-time rolling window once. Intended to be
-# invoked periodically (e.g. from cron). A non-blocking flock ensures that only
-# one copy runs at a time, so overlapping schedule ticks are harmless.
+# run: keep the ecFlow server running and the real-time suite loaded. Intended to be invoked
+# periodically (e.g. from cron); the suite schedules its own cycles. A non-blocking flock ensures
+# that only one copy runs at a time, so overlapping schedule ticks are harmless.
 
 set -aeuo pipefail
 
@@ -15,29 +15,29 @@ go() {
   # Set up environment:
 
   PS4="[$(date +%Y-%m-%dT%H:%M:%S)]          "
-  export PS4
-  clone=$(dirname $rtdir)
   # shellcheck source=/dev/null
-  source $clone/bin/activate-$platform
+  source $(dirname $rtdir)/bin/activate-$platform
 
-  # The real-time user config reads RUNDIR and MODELDIR from the environment:
+  # Start the server on the ecFlow node if needed, then wait until it is reachable, failing if it
+  # never is, and make sure it is running (a newly started server comes up halted):
 
-  RUNDIR=$rtdir/run
-  MODELDIR=$rtdir/model
-  export RUNDIR MODELDIR
+  (set -x && ssh -o BatchMode=yes $ECF_HOST $rtdir/bin/ensure-server \
+    --rundir $rtdir/run \
+    --config $rtdir/aigfs.yaml \
+    --port $ECF_PORT \
+    --platform $platform)
+  for _ in $(seq 60); do
+    ecflow_client --ping >/dev/null 2>&1 && break
+    sleep 1
+  done
+  ecflow_client --ping >/dev/null || exit 1
+  (set -x && ecflow_client --restart)
 
-  # Advance the window: ensure the server, deduce+gate cycles, render the suite,
-  # sync it to the server, and prune aged-out cycle directories. ECFLOW_PORT is
-  # optional; when unset the driver uses the per-user default port.
+  # Load and begin the suite if it is not loaded:
 
-  port_arg=
-  test -n "$ecflow_port" && port_arg="--port $ecflow_port"
-  (set -ex && python -m aigfs.ecflow_rt \
-    --config $rtdir/rtaigfs.yaml \
-    --install $rtdir \
-    --ecflow-host $ecflow_host \
-    --platform $platform \
-    $port_arg)
+  if ! ecflow_client --get=/rtaigfs >/dev/null 2>&1; then
+    (set -x && ecflow_client --load=$rtdir/suite.def && ecflow_client --begin=rtaigfs)
+  fi
 
   # Rotate log:
 
@@ -47,9 +47,14 @@ go() {
 rtdir=$(readlink -f $(dirname $(dirname $0)))
 log=$rtdir/rtaigfs.log
 platform=${PLATFORM:-ursa}
-ecflow_host=${ECFLOW_HOST:-uecflow01}
-ecflow_port=${ECFLOW_PORT:-}
 
-# Only proceed if no other copy of this script is running:
+# ECFLOW_PORT is optional; the default is a port based on the user's ID, per convention on Ursa:
 
-flock -n -o $(readlink -f $0) -c go >>$log 2>&1
+export ECF_HOST=${ECFLOW_HOST:-uecflow01}
+export ECF_PORT=${ECFLOW_PORT:-$(($(id -u) + 1500))}
+export ECF_SSL=1
+
+# Only proceed if no other copy of this script, and no deploy, is running. The lock file is outside
+# the application directory, which a deploy replaces:
+
+flock -n -o $rtdir.lock -c go >>$log 2>&1

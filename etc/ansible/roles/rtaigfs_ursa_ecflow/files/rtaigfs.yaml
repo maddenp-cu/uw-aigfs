@@ -1,25 +1,210 @@
 app:
-  cycle_freq: !timedelta 6
-  modeldir: '{{ "MODELDIR" | env }}'
+  cycle_freq: !timedelta '{{ user.time.cycle_freq }}'
+  modeldir: '{{ app.rundir }}/model'
   platform:
     scheduler:
       account: gsd-fv3
-  rundir: '{{ "RUNDIR" | env }}'
+  rundir: '{{ app.home }}/app-ecflow'
+# Replaces the retro suite from etc/workflow/ecflow.yaml; see "The ecFlow Stream" in
+# docs/contributor_guide.md. Slots are written out in full; see NOAA-GSL/uw-aigfs#123 for
+# generating them with an expand block. The repeat end must precede 2038-01-19 (32-bit ecFlow time).
+ecflow:
+  suitedef:
+    suite_retro: !remove
+    suite_rtaigfs:
+      clock: real
+      vars:
+        APPDIR: '{{ app.home }}'
+        BINDIR: '{{ app.rundir }}/bin'
+        CONFIG: '{{ app.rundir }}/aigfs.yaml'
+        ECF_INCLUDE: '{{ app.home }}/include'
+        ECF_TRIES: 3
+        PLATFORM: '{{ app.platform.name }}'
+        RUNDIR: '{{ app.rundir }}/run'
+        WINDOW_HOURS: '{{ user.time.window_days * 24 }}'
+      family_admin:
+        task_housekeeping:
+          cron: ["00:00 23:00 01:00"]
+          script:
+            includes: &includes
+              entry:
+                - <head.h>
+              exit:
+                - <tail.h>
+            manual: Abandons cycles older than the window and prunes their directories.
+            body: |
+              %BINDIR%/housekeeping --suite %SUITE% --rundir %RUNDIR% --window-hours %WINDOW_HOURS%
+          vars: &local
+            ECF_JOB_CMD: '%ECF_JOB% 1> %ECF_JOBOUT% 2>&1 &'
+            ECF_KILL_CMD: 'kill -15 %ECF_RID%'
+            ECF_STATUS_CMD: 'ps --pid %ECF_RID% -f'
+            RID_VAR: BASHPID
+      family_slot_00: &slot
+        repeat_datetime: &repeat
+          variable: CYCLE
+          start: '{{ user.time.latest_cycle }}'
+          end: 2038-01-18T00:00:00
+          step: !timedelta '{{ (12 * app.cycle_freq).total_seconds() // 3600 }}' # 12 slots
+        family_acquire:
+          # Polls for the cycle's GFS inputs (ecFlow's acquisition task pattern); prep completing
+          # stops the polling. Must not depend on wait's own event, which each cron requeue clears.
+          complete: prep == complete
+          task_wait:
+            cron: ["00:00 23:55 00:05"]
+            events: [data]
+            script:
+              includes: *includes
+              manual: Waits for, and stages, the cycle's GFS inputs.
+              body: |
+                source %APPDIR%/bin/activate-%PLATFORM%
+                if uw execute \
+                  --module aigfs.drivers.ics \
+                  --classname AIGFSICs \
+                  --task files_staged \
+                  --config %CONFIG% \
+                  --cycle $ISOCYCLE \
+                  --key-path prep; then
+                  ecflow_client --event=data
+                  sleep 60 # Let the server start prep before this task requeues and clears the event.
+                fi
+            vars: *local
+        task_prep:
+          trigger: acquire/wait:data
+          script: &script
+            includes: *includes
+            manual: Prepares AIGFS ICs from GFS.
+            batchargs: !dict '{{ dict(prep.aigfs_ics.execution.batchargs, stdout="%ECF_JOBOUT%") }}'
+            body: |
+              source %APPDIR%/bin/activate-%PLATFORM%
+              uw execute \
+                --module aigfs.drivers.ics \
+                --classname AIGFSICs \
+                --task run \
+                --config %CONFIG% \
+                --cycle $ISOCYCLE \
+                --key-path prep
+        task_forecast:
+          trigger: prep == complete
+          events: !list '[{% for h in range(0, forecast.aigfs_inference.forecast_length + 1, forecast.aigfs_inference.forecast_freq) %}{{ "release_f%03d" % h }},{% endfor %} ]'
+          script:
+            <<: *script
+            manual: Runs AIGFS forecast.
+            batchargs: !dict '{{ dict(forecast.aigfs_inference.execution.batchargs, stdout="%ECF_JOBOUT%") }}'
+            body: |
+              source %APPDIR%/bin/activate-%PLATFORM%
+              uw execute \
+                --module aigfs.drivers.inference \
+                --classname AIGFSInference \
+                --task run \
+                --config %CONFIG% \
+                --cycle $ISOCYCLE \
+                --key-path forecast
+        family_post:
+          tasks_post_{{ ec.fhr }}:
+            expand:
+              fhr: !list '[{% for h in range(0, forecast.aigfs_inference.forecast_length + 1, forecast.aigfs_inference.forecast_freq) %}{{ "f%03d" % h }},{% endfor %} ]'
+            # A rerun skips existing forecast outputs without resending release events.
+            trigger: '../forecast:release_{{ ec.fhr }} or ../forecast == complete'
+            script:
+              <<: *script
+              manual: Runs AIGFS post for {{ ec.fhr }}.
+              batchargs: !dict '{{ dict(post.aigfs_post.execution.batchargs, stdout="%ECF_JOBOUT%") }}'
+              body: |
+                source %APPDIR%/bin/activate-%PLATFORM%
+                export FHR=%FHR%
+                uw execute \
+                  --module aigfs.drivers.post \
+                  --classname AIGFSPost \
+                  --task run \
+                  --config %CONFIG% \
+                  --cycle $ISOCYCLE \
+                  --key-path post \
+                  --leadtime %FHR%
+            vars:
+              FHR: '{{ ec.fhr | replace("f", "") | int }}'
+      family_slot_01:
+        <<: *slot
+        repeat_datetime:
+          <<: *repeat
+          start: '{{ user.time.latest_cycle - 1 * app.cycle_freq }}'
+      family_slot_02:
+        <<: *slot
+        repeat_datetime:
+          <<: *repeat
+          start: '{{ user.time.latest_cycle - 2 * app.cycle_freq }}'
+      family_slot_03:
+        <<: *slot
+        repeat_datetime:
+          <<: *repeat
+          start: '{{ user.time.latest_cycle - 3 * app.cycle_freq }}'
+      family_slot_04:
+        <<: *slot
+        repeat_datetime:
+          <<: *repeat
+          start: '{{ user.time.latest_cycle - 4 * app.cycle_freq }}'
+      family_slot_05:
+        <<: *slot
+        repeat_datetime:
+          <<: *repeat
+          start: '{{ user.time.latest_cycle - 5 * app.cycle_freq }}'
+      family_slot_06:
+        <<: *slot
+        repeat_datetime:
+          <<: *repeat
+          start: '{{ user.time.latest_cycle - 6 * app.cycle_freq }}'
+      family_slot_07:
+        <<: *slot
+        repeat_datetime:
+          <<: *repeat
+          start: '{{ user.time.latest_cycle - 7 * app.cycle_freq }}'
+      family_slot_08:
+        <<: *slot
+        repeat_datetime:
+          <<: *repeat
+          start: '{{ user.time.latest_cycle - 8 * app.cycle_freq }}'
+      family_slot_09:
+        <<: *slot
+        repeat_datetime:
+          <<: *repeat
+          start: '{{ user.time.latest_cycle - 9 * app.cycle_freq }}'
+      family_slot_10:
+        <<: *slot
+        repeat_datetime:
+          <<: *repeat
+          start: '{{ user.time.latest_cycle - 10 * app.cycle_freq }}'
+      family_slot_11:
+        <<: *slot
+        repeat_datetime:
+          <<: *repeat
+          start: '{{ user.time.latest_cycle - 11 * app.cycle_freq }}'
 forecast:
   aigfs_inference:
     forecast_length: 120
+    rundir: '{{ user.dir.forecast }}'
+post:
+  aigfs_post:
+    rundir: '{{ user.dir.post }}'
 prep:
   aigfs_ics:
     files_to_copy:
-      data/{{ app.time.m1_yyyymmdd }}-gfs.t{{ app.time.m1_hh }}z.pgrb2.0p25.f000: '{{ user.gfs_data }}/{{ user.m1_yyjjjhh }}000000'
-      data/{{ app.time.m1_yyyymmdd }}-gfs.t{{ app.time.m1_hh }}z.pgrb2.0p25.f006: '{{ user.gfs_data }}/{{ user.m1_yyjjjhh }}000006'
-      data/{{ app.time.m2_yyyymmdd }}-gfs.t{{ app.time.m2_hh }}z.pgrb2.0p25.f006: '{{ user.gfs_data }}/{{ user.m2_yyjjjhh }}000006'
-      data/{{ app.time.yyyymmdd }}-gfs.t{{ app.time.hh }}z.pgrb2.0p25.f000: '{{ user.gfs_data }}/{{ user.yyjjjhh }}000000'
+      data/{{ app.time.m1_yyyymmdd }}-gfs.t{{ app.time.m1_hh }}z.pgrb2.0p25.f000: '{{ user.dir.gfs }}/{{ user.time.m1_yyjjjhh }}000000'
+      data/{{ app.time.m1_yyyymmdd }}-gfs.t{{ app.time.m1_hh }}z.pgrb2.0p25.f006: '{{ user.dir.gfs }}/{{ user.time.m1_yyjjjhh }}000006'
+      data/{{ app.time.m2_yyyymmdd }}-gfs.t{{ app.time.m2_hh }}z.pgrb2.0p25.f006: '{{ user.dir.gfs }}/{{ user.time.m2_yyjjjhh }}000006'
+      data/{{ app.time.yyyymmdd }}-gfs.t{{ app.time.hh }}z.pgrb2.0p25.f000: '{{ user.dir.gfs }}/{{ user.time.yyjjjhh }}000000'
+    rundir: '{{ user.dir.prep }}'
 rocoto: !remove
 user:
-  active_cycles: 4
-  window_cycles: 12
-  gfs_data: /public/data/grids/gfs/0p25deg/grib2
-  m1_yyjjjhh: '{{ (cycle - app.time.m6h).strftime("%y%j%H") }}'
-  m2_yyjjjhh: '{{ (cycle - 2 * app.time.m6h).strftime("%y%j%H") }}'
-  yyjjjhh: '{{ cycle.strftime("%y%j%H") }}'
+  dir:
+    cycle: '{{ app.rundir }}/run/{{ app.time.yyyymmdd }}{{ app.time.hh }}'
+    forecast: '{{ user.dir.cycle }}/forecast'
+    gfs: /public/data/grids/gfs/0p25deg/grib2
+    post: '{{ user.dir.cycle }}/post/{{ app.time.fff }}'
+    prep: '{{ user.dir.cycle }}/prep'
+  time:
+    cycle_freq: 6
+    latest_cycle: !datetime '{{ user.time.now - (user.time.now - user.time.now.replace(hour=0, minute=0, second=0)) % app.cycle_freq }}'
+    m1_yyjjjhh: '{{ (cycle - app.time.m6h).strftime("%y%j%H") }}'
+    m2_yyjjjhh: '{{ (cycle - 2 * app.time.m6h).strftime("%y%j%H") }}'
+    now: !datetime '{{ "RTAIGFS_NOW" | env }}'
+    window_days: 3
+    yyjjjhh: '{{ cycle.strftime("%y%j%H") }}'

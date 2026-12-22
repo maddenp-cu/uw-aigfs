@@ -23,12 +23,32 @@ bootstrap() {
     curl -sSLO https://github.com/conda-forge/miniforge/releases/download/$version/$installer
     bash $installer -bfp $condadir
     rm -v $installer
-    cmd base conda install --quiet --yes ansible=14.2.*
+    in_env base conda install --quiet --yes ansible=14.2.*
     msg Installed conda to $condadir
   fi
 }
 
-cmd() {
+deploy() {
+  local d lockfile playbook
+  if [[ $# -eq 0 ]]; then
+    echo "usage: $(basename $0) ${FUNCNAME[0]} <playbook>"
+    exit 1
+  fi
+  playbook=$1
+  d=$(rootdir)/etc/ansible
+  export ANSIBLE_CONFIG=$d/ansible.cfg
+  # Share the ecFlow stream's run lock, so that cron runs cannot restart or start the server while
+  # the deploy stops and replaces it. Wait for any run in progress to finish first.
+  lockfile=$(rootdir)/app-ecflow.lock
+  msg Waiting to acquire lock on file $lockfile
+  in_env base flock -o $lockfile ansible-playbook $d/playbooks/$playbook.yaml
+}
+
+format() {
+  in_env $(env) format_in_env
+}
+
+in_env() {
   local env
   env=$1
   shift
@@ -38,24 +58,8 @@ cmd() {
   conda run --live-stream --name $env "$@"
 }
 
-deploy() {
-  local d playbook
-  if [[ $# -eq 0 ]]; then
-    echo "usage: $(basename $0) ${FUNCNAME[0]} <playbook>"
-    exit 1
-  fi
-  playbook=$1
-  d=$(rootdir)/etc/ansible
-  export ANSIBLE_CONFIG=$d/ansible.cfg
-  cmd base ansible-playbook $d/playbooks/$playbook.yaml
-}
-
-format() {
-  cmd $(env) format_in_env
-}
-
 lint() {
-  cmd $(env) lint_in_env
+  in_env $(env) lint_in_env
 }
 
 make_docs() {
@@ -64,31 +68,31 @@ make_docs() {
   outdir=$rootdir/docs/api
   msg Building documentation in $outdir
   export PYTHONWARNINGS="ignore:Error parsing type annotation"
-  cmd $(env) pdoc --output-dir $outdir $rootdir/lib/aigfs
+  in_env $(env) pdoc --output-dir $outdir $rootdir/lib/aigfs
   msg Built documentation in $outdir
 }
 
 make_env() {
   bootstrap
-  cmd base make_env_conda_envs "$@"
+  in_env base make_env_conda_envs "$@"
 }
 
 rmenv() {
   local env
   env=$(env)
   msg Removing environment $env
-  cmd base conda env remove --name $env --yes
+  in_env base conda env remove --name $env --yes
   msg Removed environment $env
 }
 
 typecheck() {
   msg Typechecking Python code
-  cmd $(env) mypy $(pyfiles)
+  in_env $(env) mypy $(pyfiles)
 }
 
 unittest() {
   msg Running Python unit tests
-  cmd $(env) pytest --cov=aigfs --cov-report=term-missing --ignore=conda/ .
+  in_env $(env) pytest --cov=aigfs --cov-report=term-missing --ignore=conda/ .
 }
 
 # Helpers:

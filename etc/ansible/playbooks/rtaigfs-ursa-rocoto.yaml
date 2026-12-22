@@ -9,11 +9,6 @@
   vars_files:
     - ../roles/rtaigfs_ursa_rocoto/defaults/main.yaml
 
-  vars:
-    rtaigfs_app: "{{ rtaigfs_rocoto_install_dir | realpath }}"
-    rtaigfs_app_keep: cycles
-    rtaigfs_app_role: rtaigfs_ursa_rocoto
-
   tasks:
-    - name: Deploy app-rocoto/
-      ansible.builtin.include_tasks: tasks/deploy-app.yaml
+    - name: Deploy rocoto stream
+      ansible.builtin.include_tasks: tasks/deploy-rocoto.yaml

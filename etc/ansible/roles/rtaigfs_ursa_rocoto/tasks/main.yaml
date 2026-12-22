@@ -17,11 +17,11 @@
     dest: "{{ rtaigfs_rocoto_bin_dir }}/run"
     mode: "0755"
 
-- name: Install configuration
-  ansible.builtin.copy:
-    src: rtaigfs.yaml
-    dest: "{{ rtaigfs_rocoto_install_dir | realpath }}/rtaigfs.yaml"
-    mode: "0644"
+- name: Generate configuration
+  ansible.builtin.shell:
+    cmd: ". {{ rtaigfs_rocoto_repo_root }}/bin/activate-conda && setup --platform ursa --workflow rocoto {{ rtaigfs_rocoto_repo_root }}/etc/ansible/roles/rtaigfs_ursa_rocoto/files/rtaigfs.yaml"
+    chdir: "{{ rtaigfs_rocoto_install_dir | realpath }}"
+    executable: /bin/bash
 
 - name: Extract model archive
   ansible.builtin.unarchive:

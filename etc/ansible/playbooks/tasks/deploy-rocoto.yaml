@@ -1,0 +1,8 @@
+---
+# Deploy the Rocoto stream's application directory (app-rocoto/), keeping its cycles.
+- name: Deploy app-rocoto/
+  ansible.builtin.include_tasks: deploy-app.yaml
+  vars:
+    rtaigfs_app: "{{ rtaigfs_rocoto_install_dir | realpath }}"
+    rtaigfs_app_keep: cycles
+    rtaigfs_app_role: rtaigfs_ursa_rocoto

@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+
+# stop-server: stop the real-time ecFlow server cleanly before a deploy. Stops new job submissions,
+# waits for running tasks to finish, deletes the suite, checkpoints, and terminates the server. Does
+# nothing if the server is not running. Run it from the repository root, whose environment it
+# activates.
+
+set -euo pipefail
+
+usage() {
+  echo "usage: $0 --rundir DIR [--timeout SECONDS]" >&2
+  exit 2
+}
+
+trace() {
+  (set -x && "$@")
+}
+
+rundir=
+timeout=3600
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+  --rundir)
+    rundir=$2
+    shift 2
+    ;;
+  --timeout)
+    timeout=$2
+    shift 2
+    ;;
+  *) usage ;;
+  esac
+done
+
+[[ -n $rundir ]] || usage
+
+# Activate the environment that provides ecflow_client and jq:
+
+# shellcheck source=/dev/null
+source bin/activate-conda
+
+# Connect using the settings the server wrote when it started:
+
+json=$rundir/server.json
+if [[ ! -f $json ]]; then
+  echo "No $json, so no server to stop"
+  exit 0
+fi
+eval "$(jq -r 'to_entries | .[] | "export \(.key)=\(.value)"' $json)"
+if ! ecflow_client --ping >/dev/null 2>&1; then
+  echo "Server $ECF_HOST:$ECF_PORT is not running"
+  exit 0
+fi
+
+# Stop new submissions, then wait for running tasks. Deleting the suite while tasks run would leave
+# their jobs unable to report back.
+
+trace ecflow_client --shutdown=yes
+deadline=$((SECONDS + timeout))
+while true; do
+  # Assigned separately so that a failed query stops the script (set -e) rather than ending the wait:
+  state=$(ecflow_client --get_state)
+  [[ $state =~ state:(active|submitted) ]] || break
+  if ((SECONDS > deadline)); then
+    echo "Tasks still running after ${timeout}s, not stopping the server" >&2
+    exit 1
+  fi
+  sleep 30
+done
+if ecflow_client --get=/rtaigfs >/dev/null 2>&1; then
+  trace ecflow_client --delete=force yes /rtaigfs
+fi
+trace ecflow_client --halt=yes
+trace ecflow_client --check_pt
+trace ecflow_client --terminate=yes

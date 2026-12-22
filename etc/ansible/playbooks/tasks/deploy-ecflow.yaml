@@ -1,0 +1,27 @@
+---
+# Stop the ecFlow server cleanly, then deploy the ecFlow stream's application directory
+# (app-ecflow/), keeping its run data. The deploy replaces the server's ECF_HOME, including its
+# checkpoint, so the next run starts a fresh server and loads the new suite.
+- name: Stop ecFlow server
+  ansible.builtin.script:
+    cmd: >-
+      {{ rtaigfs_ecflow_repo_root }}/etc/ansible/roles/rtaigfs_ursa_ecflow/files/stop-server
+      --rundir {{ rtaigfs_ecflow_install_dir | realpath }}/run
+    # stop-server activates the repository's environment, so it runs from the repository root:
+    chdir: "{{ rtaigfs_ecflow_repo_root }}"
+  changed_when: true
+
+- name: Deploy app-ecflow/
+  ansible.builtin.include_tasks: deploy-app.yaml
+  vars:
+    rtaigfs_app: "{{ rtaigfs_ecflow_install_dir | realpath }}"
+    rtaigfs_app_keep: run
+    rtaigfs_app_role: rtaigfs_ursa_ecflow
+
+# Earlier deployments kept these files in run/, which is carried over. Remove this task once every
+# deployment has been redeployed.
+- name: Remove old-layout files from run/
+  ansible.builtin.file:
+    path: "{{ rtaigfs_ecflow_install_dir | realpath }}/run/{{ item }}"
+    state: absent
+  loop: [aigfs.yaml, ecf, suite.def]

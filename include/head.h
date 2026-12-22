@@ -32,9 +32,10 @@ export ECF_TRYNO=%ECF_TRYNO%
 
 export ECF_RID=$%RID_VAR%
 
-# Convert ecFlow repeat_datetime format (YYYYmmddTHHMMSS) to ISO8601 (YYYY-mm-ddTHH:MM:SS):
+# Convert ecFlow repeat_datetime format (YYYYmmddTHHMMSS) to ISO8601 (YYYY-mm-ddTHH:MM:SS). Tasks
+# outside a cycle (e.g. housekeeping) have no CYCLE, so default it to empty:
 
-export ISOCYCLE=$(echo "%CYCLE%" | sed -E 's/([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})/\1-\2-\3T\4:\5:\6/')
+export ISOCYCLE=$(echo "%CYCLE:%" | sed -E 's/([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})/\1-\2-\3T\4:\5:\6/')
 
 # Inform the server that the job has started:
 

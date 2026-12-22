@@ -265,7 +265,7 @@ def _cmd(
 ) -> str:
     cmd = [
         prefix or "",
-        f"{APPDIR}/bin/run cmd",
+        f"{APPDIR}/bin/run in_env aigfs",
         "uw execute",
         "--module %s" % driver.__module__,
         "--classname %s" % driver.__class__.__name__,

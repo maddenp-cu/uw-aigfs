@@ -109,6 +109,20 @@ def varkit(driverobj):
 # Tests
 
 
+@mark.parametrize("ready", list(product([True, False], repeat=3)))
+def test_drivers_AIGFSICs_files_staged(atask, ready, driverobj):
+    mocks = [Mock(wraps=atask(x)) for x in ready]
+    with (
+        patch.object(driverobj, "files_copied", mocks[0]),
+        patch.object(driverobj, "files_hardlinked", mocks[1]),
+        patch.object(driverobj, "files_linked", mocks[2]),
+    ):
+        node = driverobj.files_staged()
+    for x in mocks:
+        x.assert_called_once_with()
+    assert node.ready is all(ready)
+
+
 @mark.filterwarnings("ignore:Times can't be serialized faithfully:UserWarning")
 def test_drivers_AIGFSICs_merged_netcdf_files(driverobj, varkit):
     @task
@@ -268,20 +282,15 @@ def test_drivers_AIGFSICs_run(atask, driverobj):
     assert node.ready
 
 
-@mark.parametrize("ready", list(product([True, False], repeat=3)))
+@mark.parametrize("ready", [True, False])
 def test_drivers_AIGFSICs__ncfile(atask, ready, driverobj, logcap):
     path = driverobj.rundir / "a.nc"
-    mocks = [Mock(wraps=atask(x)) for x in ready]
-    with (
-        patch.object(driverobj, "files_copied", mocks[0]) as files_copied,
-        patch.object(driverobj, "files_hardlinked", mocks[1]) as files_hardlinked,
-        patch.object(driverobj, "files_linked", mocks[2]) as files_linked,
-    ):
+    files_staged = Mock(wraps=atask(ready))
+    with patch.object(driverobj, "files_staged", files_staged):
         node = driverobj._ncfile(path=path, cmd="touch {ncfile}")
     assert f"netCDF file {path}" in logcap.text
-    for x in [files_copied, files_hardlinked, files_linked]:
-        x.assert_called_once_with()
-    assert node.ready is all(ready)
+    files_staged.assert_called_once_with()
+    assert node.ready is ready
 
 
 def test_drivers_AIGFSICs_driver_name(driverobj):

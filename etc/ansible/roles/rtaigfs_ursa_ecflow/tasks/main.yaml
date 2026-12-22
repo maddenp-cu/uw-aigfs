@@ -11,23 +11,21 @@
     state: directory
     mode: "0755"
 
-- name: Install run launcher
+- name: Install scripts
   ansible.builtin.copy:
-    src: run
-    dest: "{{ rtaigfs_ecflow_bin_dir }}/run"
+    src: "{{ item }}"
+    dest: "{{ rtaigfs_ecflow_bin_dir }}/{{ item }}"
     mode: "0755"
+  loop: [ensure-server, housekeeping, run]
 
-- name: Install ensure-server
-  ansible.builtin.copy:
-    src: ensure-server
-    dest: "{{ rtaigfs_ecflow_bin_dir }}/ensure-server"
-    mode: "0755"
-
-- name: Install configuration
-  ansible.builtin.copy:
-    src: rtaigfs.yaml
-    dest: "{{ rtaigfs_ecflow_install_dir | realpath }}/rtaigfs.yaml"
-    mode: "0644"
+- name: Generate configuration
+  ansible.builtin.shell:
+    cmd: >-
+      . {{ rtaigfs_ecflow_repo_root }}/bin/activate-conda &&
+      RTAIGFS_NOW=$(date -u +%FT%T) setup --platform ursa --workflow ecflow
+      {{ rtaigfs_ecflow_repo_root }}/etc/ansible/roles/rtaigfs_ursa_ecflow/files/rtaigfs.yaml
+    chdir: "{{ rtaigfs_ecflow_install_dir | realpath }}"
+    executable: /bin/bash
 
 - name: Extract model archive
   ansible.builtin.unarchive:

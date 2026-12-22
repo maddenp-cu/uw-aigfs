@@ -1,10 +1,8 @@
 ---
 # Deploy both real-time streams, the shared report, and (for the production user only) a single
-# crontab that runs both streams and the report.
-- import_playbook: rtaigfs-ursa-rocoto.yaml
-- import_playbook: rtaigfs-ursa-ecflow.yaml
-
-- name: Configure shared report and unified crontab
+# crontab that runs both streams and the report. The production crontab is unloaded first, so the
+# streams are not run mid-deploy, and is restored if the deploy fails.
+- name: Configure rtaigfs-ursa-all
   hosts: localhost
   gather_facts: true
 
@@ -20,7 +18,7 @@
     rtaigfs_all_root: "{{ lookup('ansible.builtin.env', 'PWD') }}"
     rtaigfs_all_user: "{{ rtaigfs_user }}"
 
-  pre_tasks:
+  tasks:
     - name: Set timestamp
       ansible.builtin.set_fact:
         rtaigfs_all_save_ts: "{{ lookup('pipe', 'date +%Y%m%dT%H%M%S') }}"
@@ -32,9 +30,21 @@
       changed_when: false
       when: rtaigfs_all_is_service_user
 
-  tasks:
-    - name: Configure report and cron
+    - name: Deploy streams, report, and cron
       block:
+        - name: Unload crontab
+          ansible.builtin.shell:
+            cmd: crontab -r 2>/dev/null || true
+            executable: /bin/bash
+          changed_when: true
+          when: rtaigfs_all_is_service_user
+
+        - name: Deploy rocoto stream
+          ansible.builtin.include_tasks: tasks/deploy-rocoto.yaml
+
+        - name: Deploy ecflow stream
+          ansible.builtin.include_tasks: tasks/deploy-ecflow.yaml
+
         - name: Install shared report
           ansible.builtin.include_role:
             name: rtaigfs_ursa_report
@@ -57,7 +67,7 @@
           ansible.builtin.debug:
             msg: |
               ============================================================
-              SHARED REPORT/CRON DEPLOYMENT FAILED — rolling back crontab.
+              DEPLOYMENT FAILED — restoring the previous crontab.
               Failed task: {{ ansible_failed_task.name | default('unknown') }}
               Error: {{ ansible_failed_result.msg | default(ansible_failed_result) }}
               ============================================================
@@ -83,6 +93,6 @@
           ansible.builtin.fail:
             msg: |
               ============================================================
-              CRON DEPLOYMENT ROLLED BACK.
+              DEPLOYMENT FAILED. The previous crontab was restored.
               See failure message above for the root cause.
               ============================================================

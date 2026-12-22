@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+
+# housekeeping: abandon real-time cycles that have outlived the window and remove their run
+# directories. Runs as an ecFlow task, so ecflow_client already has the server settings it needs.
+# A slot's cycle is abandoned only when none of its tasks are running, and the run directories of
+# cycles that slots are still on are kept.
+
+set -euo pipefail
+
+usage() {
+  echo "usage: $0 --suite NAME --rundir DIR --window-hours HOURS" >&2
+  exit 2
+}
+
+suite=
+rundir=
+hours=
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+  --suite)
+    suite=$2
+    shift 2
+    ;;
+  --rundir)
+    rundir=$2
+    shift 2
+    ;;
+  --window-hours)
+    hours=$2
+    shift 2
+    ;;
+  *) usage ;;
+  esac
+done
+
+[[ -n $suite && -n $rundir && -n $hours ]] || usage
+
+cutoff=$(date -u -d "-$hours hours" +%Y%m%d%H)
+keep=" "
+for slot in $(ecflow_client --get=/$suite | awk '/^ *family slot_/ {print $2}'); do
+  while true; do
+    cycle=$(ecflow_client --query repeat /$suite/$slot)
+    state=$(ecflow_client --query state /$suite/$slot)
+    [[ ${cycle:0:8}${cycle:9:2} < $cutoff && $state =~ ^(queued|aborted)$ ]] || break
+    # An aborted slot can still have running tasks (aborted outranks active), so suspend it and
+    # abandon its cycle only if no task is running:
+    ecflow_client --suspend /$suite/$slot
+    nodes=$(ecflow_client --get_state /$suite/$slot)
+    if [[ $nodes =~ state:(active|submitted) ]]; then
+      echo "Not abandoning $slot cycle $cycle yet: tasks are still running"
+      ecflow_client --resume /$suite/$slot
+      break
+    fi
+    echo "Abandoning $slot cycle $cycle"
+    ecflow_client --force=complete recursive /$suite/$slot
+    ecflow_client --resume /$suite/$slot
+  done
+  keep+="${cycle:0:8}${cycle:9:2} "
+done
+
+# Keep the directories of cycles that slots are still running:
+for dir in "$rundir"/[0-9]*; do
+  if [[ -d $dir && ${dir##*/} < $cutoff && $keep != *" ${dir##*/} "* ]]; then
+    echo "Removing $dir"
+    rm -rf $dir
+  fi
+done

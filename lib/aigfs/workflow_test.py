@@ -251,7 +251,7 @@ def test_workflow_forecast(atask, cfg, cycle, gribfiles, prefix, ready, tmp_path
             ANY, callback=ANY, cwd=cls.return_value.rundir, taskname="20251001 18Z forecast"
         )
         command = run_shell_cmd.call_args.args[0]
-        s = "%s%s/bin/run cmd" % (f"{prefix} " if prefix else "", tmp_path)
+        s = "%s%s/bin/run in_env aigfs" % (f"{prefix} " if prefix else "", tmp_path)
         assert command.startswith(s)
     else:
         _config.assert_not_called()
@@ -452,7 +452,7 @@ def test_workflow__cmd(cycle, cfg, tmp_path):
     obj = Mock(__module__="aigfs.drivers.inference")
     obj.__class__.__name__ = "AIGFSInference"
     expected = (
-        f"foo {tmp_path}/bin/run cmd uw execute --module aigfs.drivers.inference "
+        f"foo {tmp_path}/bin/run in_env aigfs uw execute --module aigfs.drivers.inference "
         f"--classname AIGFSInference --task run --config {cfg} --key-path forecast "
         "--cycle 20251001T18 --leadtime 12"
     )
