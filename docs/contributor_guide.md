@@ -227,7 +227,7 @@ The deploy stops both streams safely before replacing them: it unloads the `cron
 
 Both streams share configuration, library code, and the report, so a change to one can break the other. Test both before opening a PR or redeploying.
 
-The `crontab` is installed only for `role.rtaigfs`, so a developer can deploy under their own account and run each stream by hand:
+The system crontab is installed only for `role.rtaigfs`. For other users, the deploy writes the same schedule to a `crontab` file next to `app-ecflow/`, `app-rocoto/`, and `report/`; it does not install or change their system crontab. A developer can therefore deploy under their own account and run each stream by hand:
 
 1. Set `app.platform.scheduler.account` to an account you can use in each stream's `rtaigfs.yaml` (`etc/ansible/roles/rtaigfs_ursa_{ecflow,rocoto}/files/rtaigfs.yaml`), and don't commit that change. Make other local changes there too, not in the deployed files, which each deploy overwrites.
 1. Deploy both streams: `make deploy playbook=rtaigfs-ursa-all`.

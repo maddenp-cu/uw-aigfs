@@ -1,7 +1,7 @@
 ---
-# Deploy both real-time streams, the shared report, and (for the production user only) a single
-# crontab that runs both streams and the report. The production crontab is unloaded first, so the
-# streams are not run mid-deploy, and is restored if the deploy fails.
+# Deploy both real-time streams, the shared report, and a schedule that runs both streams and the
+# report. The production user's crontab is unloaded first, so the streams are not run mid-deploy,
+# and is restored if the deploy fails; other users get a crontab file alongside the app directories.
 - name: Configure rtaigfs-ursa-all
   hosts: localhost
   gather_facts: true
@@ -13,7 +13,9 @@
 
   vars:
     rtaigfs_all_crontab_path_env: /usr/local/bin:/usr/bin:/bin
+    rtaigfs_all_crontab_mailto: "{{ 'paul.madden@noaa.gov' if rtaigfs_all_is_service_user else lookup('ansible.builtin.env', 'USER') }}"
     rtaigfs_all_crontab_save: "{{ rtaigfs_all_root }}/rtaigfs-crontab.{{ rtaigfs_all_save_ts }}"
+    rtaigfs_all_crontab_file: "{{ rtaigfs_report_install_dir | realpath | dirname }}/crontab"
     rtaigfs_all_is_service_user: "{{ ansible_facts['user_id'] == rtaigfs_all_user }}"
     rtaigfs_all_root: "{{ lookup('ansible.builtin.env', 'PWD') }}"
     rtaigfs_all_user: "{{ rtaigfs_user }}"
@@ -55,6 +57,13 @@
             stdin: "{{ lookup('ansible.builtin.template', 'templates/crontab.j2') }}"
           changed_when: true
           when: rtaigfs_all_is_service_user
+
+        - name: Write unified crontab file
+          ansible.builtin.template:
+            src: templates/crontab.j2
+            dest: "{{ rtaigfs_all_crontab_file }}"
+            mode: "0644"
+          when: not rtaigfs_all_is_service_user
 
         - name: Remove saved crontab
           ansible.builtin.file:
